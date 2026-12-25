@@ -1,114 +1,74 @@
-# CR-Seg: Counterfactual Reward Learning for Reasoning-Driven Polyp Segmentation
+# CR-PolypSeg: Counterfactual Reward Learning for Reasoning-Driven Polyp Segmentation
 
-<!-- Add the confirmed author list, affiliations, and paper link here. -->
+
+[Introduction](#1-introduction) · [Method](#2-method-overview) · [Dataset](#3-dataset) · [Results](#4-experimental-results) · [Training and evaluation](#5-training-and-evaluation)
 
 ## 1. Introduction
 
-This repository accompanies **“Counterfactual Reward Learning for Reasoning-Driven Polyp Segmentation.”**
-
-We propose **Counterfactual Reward-based Segmentation (CR-Seg)**, a framework that trains reasoning-driven polyp segmentation using the measured benefit of retaining generated reasoning text.
-
-A high-quality mask alone does not establish whether the reasoning text improves segmentation. CR-Seg compares predictions obtained with the original reasoning text and after removing that text, while retaining structural tags and spatial tokens. The positive Dice difference contributes to training alongside absolute mask quality.
+**Does the reasoning text a model generates actually improve its segmentation mask?** A high Dice score alone cannot answer this question. **CR-PolypSeg** compares two predictions from the same model for the same image and query: one with the generated reasoning and one with that text removed. During reinforcement learning, the model receives a reward for positive Dice gains from retaining the text, alongside a reward for mask quality.
 
 ### Highlights
 
-- **Counterfactual mask reward:** directly rewards positive Dice gains from retaining generated reasoning text.
-- **Stage-aware spatial readouts:** separate tokens represent global, contrast, and focus reasoning.
-- **Cross-stage conditioning:** a dialogue adapter produces sparse prompts and FiLM coefficients for segmentation.
-- **Results on the constructed benchmark:** **87.10% overall mean Dice** and **63.22% Hard+VH mean Dice**.
-
-### Contents
-
-- [1. Introduction](#1-introduction)
-- [2. Method Overview](#2-method-overview)
-- [3. Dataset](#3-dataset)
-- [4. Experimental Results](#4-experimental-results)
-- [5. Training and Evaluation](#5-training-and-evaluation)
+- **Stage-aware segmentation.** Three spatial tokens capture lesion location, contrast with surrounding tissue, and boundary detail. A cross-stage dialogue adapter turns these representations into segmentation prompts and feature modulation coefficients.
+- **Benchmark.** The dataset pairs 12,006 endoscopic images with segmentation masks and clinician-reviewed, three-stage descriptions.
+- **Segmentation accuracy.** CR-PolypSeg achieves **87.10% mean Dice** on 1,186 test images and **63.22%** on the 145 hard and very-hard images, the highest scores on these two measures among the evaluated language-based pipelines.
+- **Contribution of reasoning.** On very-hard images, adding the counterfactual reward increases the mean Dice gain from retaining reasoning text from **0.41 to 6.31 percentage points**.
 
 ## 2. Method Overview
 
 ### 2.1. Framework
 
-CR-Seg uses **Qwen2.5-VL-3B-Instruct** as the multimodal language model and **MedSAM2** as the segmentation backbone.
+Given an endoscopic image and a task query, **Qwen2.5-VL-3B-Instruct** generates a description in three stages:
 
-Given an endoscopic image and a task query, the model generates three reasoning stages:
+1. **Global:** describe the scene and approximate lesion location.
+2. **Contrast:** distinguish the lesion from surrounding tissue and similar-looking structures.
+3. **Focus:** describe fine-grained morphology and boundaries.
 
-1. **Global:** the scene and approximate polyp location.
-2. **Contrast:** differences between the polyp, surrounding tissue, and confusable structures.
-3. **Focus:** boundary and fine-grained morphology.
+A dedicated spatial token follows each stage. The cross-stage dialogue adapter uses cross-attention to combine the three token representations. It produces sparse prompts for the **MedSAM2** mask decoder and stage-specific feature-wise linear modulation (FiLM) coefficients for visual features. Each refined representation also receives auxiliary localization supervision.
 
-A dedicated spatial token follows each stage. The cross-stage dialogue adapter refines their hidden states and generates sparse prompts for the mask decoder and FiLM coefficients for visual feature modulation. Each refined stage representation also receives auxiliary localization supervision.
-
-<!--
-Insert the framework figure after exporting it to a GitHub-displayable
-PNG or SVG and confirming its repository-relative path.
-
-Suggested placement:
 <p align="center">
-  <img src="CONFIRMED_RELATIVE_PATH" width="100%" alt="Overview of CR-Seg">
-</p>
--->
-<p align="center">
-  <img src="figs/framework.png" width="100%" alt="Overview of CR-Seg">
+  <img src="figs/framework.png" width="100%" alt="CR-PolypSeg architecture and counterfactual reward training">
 </p>
 
 ### 2.2. Counterfactual Training
 
-For the same image, query, and checkpoint, CR-Seg evaluates:
+For a fixed image, query, and checkpoint, CR-PolypSeg recomputes contextual representations and masks under two conditions:
 
-- **Full:** the original generated response.
-- **Stripped:** the response with only the three stage-wise reasoning texts removed.
+- **Full:** use the original generated response.
+- **Stripped:** remove only the reasoning text from the three stages, preserving the structural tags, spatial tokens, and bounding-box answer.
 
-Both conditions retain structural tags, spatial tokens, and the bounding-box answer. Contextual representations and masks are recomputed for each condition.
-
-The signed difference is:
+For ground-truth mask $G$, the signed Dice difference is:
 
 ```math
-\Delta_{\mathrm{CF}} =
-\mathrm{Dice}(M^{\mathrm{full}}, G)
--
-\mathrm{Dice}(M^{\mathrm{stripped}}, G).
+\Delta_{\mathrm{CF}} = \mathrm{Dice}(M^{\mathrm{full}}, G) - \mathrm{Dice}(M^{\mathrm{stripped}}, G).
 ```
 
-The positive part of this difference supplies the counterfactual reward, with a difficulty-dependent curriculum weight.
+Training proceeds in two stages:
 
-Training consists of:
+1. **Supervised fine-tuning (SFT):** jointly train response generation, segmentation, and stage-wise localization.
+2. **Reinforcement learning (RL):** combine the composite reward with segmentation supervision on selected sampled responses. The counterfactual component is $r_{\mathrm{cf}} = w_d(t)\max(0,\Delta_{\mathrm{CF}})$ for Dice on a 0–1 scale. Its weight is zero for easy images, stays at 1 for medium images, and increases linearly from 1 to 1.5 for hard and very-hard images. Easy images still contribute through the other rewards.
 
-- **Stage 1:** joint supervision of response generation, segmentation, and auxiliary stage localization.
-- **Stage 2:** reinforcement learning with the composite reward, together with segmentation supervision on selected sampled responses.
-
-At inference, CR-Seg generates one response using greedy decoding and predicts the mask from that response. Ground-truth masks and paired text-removal evaluation are not required for ordinary inference. The generated bounding box is a localization output, not a prompt for CR-Seg's mask decoder.
+At inference, CR-PolypSeg generates a single response using greedy decoding. It requires neither a ground-truth mask nor a second prediction with the text removed. The predicted bounding box is a localization output, not a prompt for the mask decoder.
 
 ### 2.3. Qualitative Results
 
-Qualitative comparisons and generated-description examples are reported in the manuscript.
-
-<!--
-Insert the qualitative comparison figure here after confirming its path.
-Use CR-Seg consistently in the image labels and identify adapted
-box-to-mask baselines in the caption.
--->
 <p align="center">
-  <img src="figs/Qualitative.png" width="100%" alt="Overview of CR-Seg">
+  <img src="figs/Qualitative.png" width="100%" alt="Polyp segmentation comparisons with ground truth in green and predictions in blue">
 </p>
+
+Green indicates the annotated foreground and blue indicates model predictions. The examples include large lesions, lesions near image boundaries, and small or dispersed regions.
 
 ## 3. Dataset
 
 ### 3.1. Benchmark Construction
 
-The benchmark is assembled from twelve source collections:
+We collected **23,045** image–mask pairs from 12 source collections. Pair-level pixel-hash deduplication left **22,684** pairs. We retained **13,518** pairs with out-of-fold (OOF) Dice below 95% and excluded **1,512** during reasoning annotation, leaving **12,006** samples.
 
-- **23,045** initial image–mask pairs.
-- **22,684** pairs after pair-level pixel-hash deduplication.
-- **13,518** pairs retained with out-of-fold (OOF) Dice below 95%.
-- **1,512** samples excluded during CoT annotation.
-- **12,006** samples in the final benchmark.
-
-Original images and their augmented variants are kept in the same split. Frames from the same video sequence are also assigned to the same split.
+Each original image and its augmented variants stay in the same split. All frames from a given video sequence also stay together. The same grouping rules apply to the folds used for difficulty assessment.
 
 ### 3.2. Source Composition and Splits
 
-The table reports the final retained samples, not the original sizes of the source datasets.
+Counts refer to retained samples, not original dataset sizes. EndoScene and its pre-augmented collection are listed separately.
 
 | Source collection | Train | Validation | Test |
 |---|---:|---:|---:|
@@ -126,18 +86,9 @@ The table reports the final retained samples, not the original sizes of the sour
 | SUN-SEG | 2,475 | 279 | 276 |
 | **Total** | **9,661** | **1,159** | **1,186** |
 
-EndoScene and its pre-augmented collection are listed separately to make the source composition explicit.
-
-<!--
-Add verified source citations or official dataset links.
-Document the provenance of the pre-augmented EndoScene collection.
-Only add dataset/split download links when they are available and
-redistribution permissions have been checked.
--->
-
 ### 3.3. Difficulty and Reasoning Annotations
 
-Difficulty is assigned using five-fold grouped cross-validation with an auxiliary U-Net and ResNet-34 encoder. Each sample is evaluated by the auxiliary model trained on the other four folds.
+Difficulty reflects the performance of an auxiliary U-Net with a ResNet-34 encoder. In five-fold grouped cross-validation, each image is scored by a model trained on the other four folds.
 
 | Difficulty | OOF Dice (%) |
 |---|---|
@@ -146,46 +97,63 @@ Difficulty is assigned using five-fold grouped cross-validation with an auxiliar
 | Medium | 80 to below 90 |
 | Easy | 90 to below 95 |
 
-These labels describe difficulty according to auxiliary-model performance.
+Each sample includes a task query, a three-stage description, a segmentation mask, and one reference box enclosing the entire annotated foreground.
 
-Each sample contains a task query, a three-stage reasoning annotation, a segmentation mask, and a single reference box enclosing the entire annotated foreground.
+Qwen3.6-Plus generates descriptions from stage-specific instructions and mask-overlaid images. GPT-4o scores clinical accuracy, completeness, logical coherence, agreement between the described location and the mask, and conciseness. An unweighted mean score of at least 4.0 passes automated screening.
 
-Qwen3.6-Plus generates annotations from stage-specific instructions and mask-overlaid images. GPT-4o screens them using five criteria: clinical accuracy, completeness, logical coherence, location agreement, and conciseness. An unweighted mean score of at least 4.0 out of 5 passes automated screening.
-
-Failed annotations are regenerated and rescored up to twice. If all three attempts fail, two clinicians with colonoscopy experience provide the annotation. Both clinicians review every retained annotation and revise it when necessary. Samples with unresolved substantive disagreements are excluded.
+Failed descriptions are regenerated and rescored up to twice. If all three attempts fail, two clinicians with colonoscopy experience provide the description. Both clinicians review every retained description and revise it when necessary. Samples with unresolved substantive disagreements are excluded.
 
 ## 4. Experimental Results
 
-### 4.1. Main Results
+Dice (%) is computed per image and averaged over the relevant images. **Overall** covers 1,186 test images. **Hard+VH** pools all 145 hard and very-hard images rather than averaging the two subset means.
 
-Values are manuscript-reported **mean per-image Dice (%)** on **1,186 test images**. **Hard+VH** is the mean over all **145 hard and very-hard images**.
+### 4.1. Trained Language-Based Pipelines
 
-The following table summarizes pipelines trained on the polyp training split.
+| Method | Overall Dice (%) |
+|---|---:|
+| Qwen2.5-VL-3B (SFT) | 84.36 |
+| VLM-R1-REC-3B (SFT) | 84.65 |
+| LISA-7B | 62.32 |
+| MedFuse-Seg | 86.12 |
+| **CR-PolypSeg** | **87.10** |
 
-| Method | Segmentation backbone | Overall | Hard | Very-hard | Hard+VH |
-|---|---|---:|---:|---:|---:|
-| Qwen2.5-VL-3B (SFT) | MedSAM2 | 84.36 | 74.06 | 46.08 | 59.79 |
-| VLM-R1-REC-3B (SFT) | MedSAM2 | 84.65 | 73.60 | 47.22 | 60.14 |
-| LISA-7B | SAM | 62.32 | 55.34 | 25.99 | 40.36 |
-| MedFuse-Seg | MedSAM | 86.12 | 72.00 | 41.20 | 56.28 |
-| **CR-Seg** | MedSAM2 | **87.10** | **77.47** | **49.55** | **63.22** |
+The two box-supervised SFT baselines use the first valid predicted box to prompt MedSAM2. They receive no pixel-level segmentation supervision during adaptation. Images without a valid box receive Dice 0. LISA and MedFuse-Seg retain their native segmentation architectures and supervised mask objectives. The comparison therefore covers pipelines with different architectures and supervision.
 
-The two box-supervised SFT baselines use their first parsed predicted box to prompt MedSAM2, without pixel-level segmentation supervision during adaptation. Invalid-box cases receive Dice 0. LISA and MedFuse-Seg use their native segmentation architectures and supervised mask objectives.
+### 4.2. Comparison with Visual-Only Models
 
-These results compare the specified pipelines, which differ in architecture and supervision. The full comparison, including zero-shot cascades and all difficulty subsets, is reported in the manuscript.
-
-### 4.2. Effect of the Counterfactual Reward
-
-The following comparison retains the stage localization reward and changes whether the counterfactual reward is included.
-
-| Stage-2 configuration | Overall Dice (%) | Hard+VH Dice (%) | Hard text gain (pp) | Very-hard text gain (pp) |
+| Method | Overall | Hard | Very-hard | Hard+VH |
 |---|---:|---:|---:|---:|
-| Without counterfactual reward | 85.58 | 57.61 | 0.39 | 0.41 |
-| **With counterfactual reward** | **87.10** | **63.22** | **4.03** | **6.31** |
+| nnU-Net | 78.67 | 60.90 | 25.33 | 42.74 |
+| PraNet | 88.55 | **79.81** | 45.01 | 62.05 |
+| SSFormer | 88.05 | 76.45 | 43.76 | 59.77 |
+| ASGNet | **89.13** | 77.34 | 46.03 | 61.36 |
+| CR-PolypSeg | 87.10 | 77.47 | **49.55** | **63.22** |
 
-**Text gain** is full-minus-stripped Dice for the same model checkpoint, expressed in percentage points (pp), without clipping or difficulty weighting.
+ASGNet has the highest overall Dice and PraNet leads on hard images. CR-PolypSeg has the highest Dice on very-hard images and on the pooled Hard+VH subset.
 
-Adding the reward increases both full-text and stripped-text Dice on the hard and very-hard subsets, with larger increases when reasoning text is retained.
+### 4.3. Effect of the Counterfactual Reward
+
+Both RL runs start from the same Stage-1 checkpoint and retain the stage localization reward. **Text gain** is the signed full-minus-stripped Dice difference within each checkpoint, in percentage points (pp), without clipping or difficulty weighting.
+
+| Stage-2 configuration | Overall | Hard | Very-hard | Hard+VH | Hard text gain (pp) | Very-hard text gain (pp) |
+|---|---:|---:|---:|---:|---:|---:|
+| RL without counterfactual reward | 85.58 | 73.12 | 42.72 | 57.61 | 0.39 | 0.41 |
+| RL with counterfactual reward | 87.10 | 77.47 | 49.55 | 63.22 | 4.03 | 6.31 |
+
+Adding the counterfactual reward improves full-response Dice by **4.35 pp on hard images** and **6.83 pp on very-hard images**. With the reasoning text removed, the corresponding improvements are 0.71 and 0.93 pp.
+
+### 4.4. Reasoning-Text Interventions
+
+Keeping the final checkpoint, image, query, stage tags, spatial tokens, and bounding-box answer fixed, we changed only the reasoning text.
+
+| Reasoning text | Overall Dice (%) |
+|---|---:|
+| Original image-specific reasoning | **87.10** |
+| Fixed neutral statements | 84.16 |
+| Reasoning removed | 83.70 |
+| Reasoning from another image | 83.14 |
+
+In a separate experiment, we edited one lesion attribute at a time. **Location** edits caused the largest drop in mean Dice (2.48 pp), followed by morphology (0.33 pp), boundary (0.22 pp), and color (0.17 pp). Responses without a matching expression remained unchanged and were included in the mean.
 
 ## 5. Training and Evaluation
 
@@ -194,34 +162,26 @@ Adding the reward increases both full-text and stripped-text Dice on the hard an
 | Setting | Value |
 |---|---|
 | Framework | PyTorch |
-| GPU | NVIDIA RTX 4090 |
-| MLLM | Qwen2.5-VL-3B-Instruct |
-| Segmentation backbone | MedSAM2, Hiera-T512 configuration |
+| Training hardware | 3 × NVIDIA RTX 4090 |
+| Multimodal language model | Qwen2.5-VL-3B-Instruct |
+| Segmentation backbone | MedSAM2 with a Hiera-T512 image encoder |
 | Stage-1 epochs / learning rate | 50 / 5e-5 |
-| Stage-1 image batch size / gradient accumulation | 1 / 9 |
+| Stage-1 image batch size / gradient accumulation steps | 1 / 9 |
+| Auxiliary localization loss weight | 0.05 |
 | Stage-2 epochs / learning rate | 2 / 2e-6 |
-| Stage-2 sampled responses per image and query | 4 |
+| Stage-2 images per input / sampled responses per image and query | 1 / 4 |
 | Sampling temperature / top-p | 0.8 / 0.9 |
+| Reference-policy regularization / structural-token bonus / segmentation loss weights | 0.5 / 0.05 / 0.3 |
 | Test-time decoding | Greedy |
 
-The segmentation image encoder is frozen in both stages. The MLLM's LoRA parameters, dialogue adapter, and mask decoder are trainable. Auxiliary localization heads are trained in Stage 1 and frozen in Stage 2.
+The segmentation image encoder stays frozen in both stages. The MLLM's LoRA parameters, cross-stage dialogue adapter, and mask decoder are trainable. Auxiliary localization heads are trained in Stage 1 and frozen in Stage 2. A frozen copy of the Stage-1 policy serves as the reference policy during RL.
 
-For the full model, the format, bounding-box, mask, counterfactual, stage-localization, and consistency reward weights are **0.05, 0.20, 0.68, 0.12, 0.10, and 0.05**, respectively.
+The full reward weights are **0.05** (format), **0.20** (bounding box), **0.68** (mask), **0.12** (counterfactual), **0.10** (stage localization), and **0.05** (spatial consistency).
 
-### 5.2. Evaluation Protocol
+### 5.2. Evaluation Protocol and Inference Cost
 
-- Input: an endoscopic image and a task query without target location or appearance information.
-- Output: a segmentation mask derived from one greedily generated response.
-- Metric: Dice computed separately for each test image and averaged across images.
-- Hard+VH: pooled mean over the hard and very-hard images.
+The input is an endoscopic image and a task query without target location or appearance cues. The model predicts a mask from one greedily generated response. Evaluation uses the entire annotated foreground.
 
-<!--
-Add verified installation, model-download, data-preparation, training,
-inference, and evaluation commands here.
+CR-PolypSeg has **4.35B parameters** including the segmentation backend. After five warm-up runs, profiling on 100 test images with one RTX 4090 per process, batch size 1, and up to 512 new tokens yielded **8.86 GiB** mean per-image peak allocated GPU memory and **39.2 ms/token**. The latter divides mean end-to-end latency by mean generated-token count; it is not isolated decoding speed.
 
-Commands must match the released code and checkpoints.
-Do not substitute generic train.py/test.py commands.
--->
-
-
-[Back to top](#cr-seg-counterfactual-reward-learning-for-reasoning-driven-polyp-segmentation)
+[Back to top](#cr-polypseg-counterfactual-reward-learning-for-reasoning-driven-polyp-segmentation)
