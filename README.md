@@ -1,6 +1,5 @@
 # CR-PolypSeg: Counterfactual Reward Learning for Reasoning-Driven Polyp Segmentation
 
-
 [Introduction](#1-introduction) · [Method](#2-method-overview) · [Dataset](#3-dataset) · [Results](#4-experimental-results) · [Training and evaluation](#5-training-and-evaluation)
 
 ## 1. Introduction
@@ -59,6 +58,8 @@ At inference, CR-PolypSeg generates a single response using greedy decoding. It 
 Green indicates the annotated foreground and blue indicates model predictions. The examples include large lesions, lesions near image boundaries, and small or dispersed regions.
 
 ## 3. Dataset
+
+> **Dataset: Coming soon.** We will add the download link here when the dataset is available.
 
 ### 3.1. Benchmark Construction
 
